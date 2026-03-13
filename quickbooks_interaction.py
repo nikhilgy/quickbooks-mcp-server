@@ -3,6 +3,8 @@ import requests
 from requests.auth import HTTPBasicAuth
 from environment import Environment
 
+ALLOWED_HTTP_METHODS = {'get', 'post', 'put', 'patch', 'delete'}
+
 class QuickBooksSession:
     def __init__(self):        
         # Get credentials from environment variables
@@ -54,6 +56,8 @@ class QuickBooksSession:
             raise Exception(message)
 
     def call_route(self, method_type, route, params: dict = None, body: dict = None):
+        if method_type not in ALLOWED_HTTP_METHODS:
+            raise ValueError(f"Unsupported HTTP method: {method_type}")
         method = getattr(requests, method_type)
         if not route.startswith('/'):
             route = '/' + route
@@ -114,4 +118,4 @@ class QuickBooksSession:
 
 if __name__ == '__main__':
     quickbooks = QuickBooksSession()
-    print("Access token:", quickbooks.access_token) 
+    print("QuickBooks session initialized successfully.") 
