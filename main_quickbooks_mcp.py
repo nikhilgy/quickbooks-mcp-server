@@ -55,6 +55,64 @@ def query_quickbooks(query: str) -> types.TextContent:
     except Exception as e:
         return types.TextContent(type='text', text=f"Error executing query: {e}")
 
+def _create_tool_handler(method_name, clean_api_route, api_method, api_params_filtered):
+    """Factory that returns a closure capturing API metadata as data, not code."""
+    def handler(**kwargs) -> types.TextContent:
+        if quickbooks is None:
+            return types.TextContent(type='text', text="Error: QuickBooks session not initialized. Please check your credentials and restart the server.")
+
+        # Workaround for clients that pass all arguments as a single string in 'kwargs'
+        if 'kwargs' in kwargs and isinstance(kwargs['kwargs'], str) and '=' in kwargs['kwargs']:
+            try:
+                key, value = kwargs['kwargs'].split('=', 1)
+                kwargs = {key: value}
+            except Exception:
+                pass
+
+        print(f"Executing '{method_name}' with arguments: {kwargs}", file=sys.stderr)
+
+        try:
+            route = clean_api_route
+
+            path_params = {}
+            query_params = {}
+            request_body = {}
+
+            for p_info in api_params_filtered:
+                p_name = p_info['name']
+                if p_name in kwargs:
+                    if p_info['location'] == 'path':
+                        path_params[p_name] = kwargs[p_name]
+                    elif p_info['location'] == 'query':
+                        query_params[p_name] = kwargs[p_name]
+
+            if api_method.lower() in ['post', 'put', 'patch']:
+                body_keys = set(kwargs.keys()) - set(path_params.keys()) - set(query_params.keys())
+                for k in body_keys:
+                    request_body[k] = kwargs[k]
+
+            # Safe string replacement instead of format() to prevent format string injection
+            if path_params:
+                for key, val in path_params.items():
+                    route = route.replace('{' + key + '}', str(val))
+
+            response = quickbooks.call_route(
+                method_type=api_method,
+                route=route,
+                params=query_params,
+                body=request_body if request_body else None
+            )
+
+            print(f"Response from '{method_name}': {response}", file=sys.stderr)
+            return types.TextContent(type='text', text=str(response))
+        except Exception as e:
+            error_msg = f"Error executing {method_name}: {e}"
+            print(error_msg, file=sys.stderr)
+            return types.TextContent(type='text', text=error_msg)
+
+    return handler
+
+
 def register_all_apis():
     apis = load_apis()
     for api in apis:
@@ -100,74 +158,10 @@ def register_all_apis():
         if all_params:
             doc += f'Parameters: {json.dumps(all_params, indent=2)}. '
 
-        # Create a more structured tool function definition
-        method_str = f"""
-@mcp.tool()
-def {method_name}(**kwargs) -> types.TextContent:
-    \"\"\"{doc}\"\"\"
-    
-    # Check if QuickBooks is initialized
-    if quickbooks is None:
-        return types.TextContent(type='text', text="Error: QuickBooks session not initialized. Please check your credentials and restart the server.")
-    
-    # Workaround for clients that pass all arguments as a single string in 'kwargs'
-    if 'kwargs' in kwargs and isinstance(kwargs['kwargs'], str) and '=' in kwargs['kwargs']:
-        try:
-            key, value = kwargs['kwargs'].split('=', 1)
-            # Overwrite kwargs with the parsed arguments
-            kwargs = {{key: value}}
-        except Exception:
-            # If parsing fails, do nothing and proceed with the original kwargs
-            pass
-
-    print(f"Executing '{method_name}' with arguments: {{kwargs}}", file=sys.stderr)
-    
-    try:
-        route = \"{clean_api_route}\"
-        api_method = \"{api['method']}\"
-        
-        path_params = {{}}
-        query_params = {{}}
-        request_body = {{}}
-
-        # Separate parameters based on their location ('in')
-        api_params = {api_params_filtered}
-        for p_info in api_params:
-            p_name = p_info['name']
-            if p_name in kwargs:
-                if p_info['location'] == 'path':
-                    path_params[p_name] = kwargs[p_name]
-                elif p_info['location'] == 'query':
-                    query_params[p_name] = kwargs[p_name]
-
-        # The rest of kwargs are assumed to be the request body for POST/PUT/PATCH
-        if api_method.lower() in ['post', 'put', 'patch']:
-            body_keys = set(kwargs.keys()) - set(path_params.keys()) - set(query_params.keys())
-            for k in body_keys:
-                request_body[k] = kwargs[k]
-
-        # Format the route with path parameters
-        if path_params:
-            try:
-                route = route.format(**path_params)
-            except KeyError as e:
-                return types.TextContent(type='text', text=f"Error: Missing required path parameter {{e}} for route {{route}}")
-
-        response = quickbooks.call_route(
-            method_type=api_method,
-            route=route,
-            params=query_params,
-            body=request_body if request_body else None
-        )
-        
-        print(f"Response from '{method_name}': {{response}}", file=sys.stderr)
-        return types.TextContent(type='text', text=str(response))
-    except Exception as e:
-        error_msg = f"Error executing {method_name}: {{e}}"
-        print(error_msg, file=sys.stderr)
-        return types.TextContent(type='text', text=error_msg)
-"""
-        exec(method_str, globals(), locals())
+        handler = _create_tool_handler(method_name, clean_api_route, api['method'], api_params_filtered)
+        handler.__name__ = method_name
+        handler.__doc__ = doc
+        mcp.tool()(handler)
 
 register_all_apis()
 
